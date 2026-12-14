@@ -40,6 +40,11 @@ and renders a pageable 14-day window as a 14-column × 24-row heatmap. The
 arrow controls move the window by seven days through the history that Claude
 Code still retains.
 
+Switch to **1D** — or click a heatmap cell, day heading, or daily total bar —
+to inspect hourly token totals as a bar chart. The loaded 14-day timeline
+scrolls continuously with a trackpad or mouse drag; arrow keys move the
+selected hour, and Shift-arrow moves by day.
+
 - **Read-only.** Never writes to, or transmits, anything.
 - **Local.** No network access, no analytics, no crash reporting.
 - **Honest.** Skipped or unrecognized log entries are counted and shown, never hidden.

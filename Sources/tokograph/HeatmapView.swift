@@ -2,7 +2,15 @@ import SwiftUI
 import TokographCore
 
 struct HeatmapPopover: View {
+    private enum UsageViewMode: String, CaseIterable {
+        case twoWeeks = "2W"
+        case oneDay = "1D"
+    }
+
     @EnvironmentObject var store: UsageStore
+    @State private var viewMode: UsageViewMode = .twoWeeks
+    @State private var selectedDay: Date?
+    @State private var selectedHour: DayHour?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -10,8 +18,17 @@ struct HeatmapPopover: View {
                 fallbackPeriodNavigation
             }
             switch store.snapshot.state {
-            case .ok:
-                HeatmapGrid(snapshot: store.snapshot)
+            case .ok, .noRecentData:
+                viewModePicker
+                if viewMode == .twoWeeks {
+                    HeatmapGrid(snapshot: store.snapshot,
+                                onSelectHour: showHour,
+                                onSelectDay: showDay)
+                } else {
+                    DayBarView(snapshot: store.snapshot,
+                               selectedDay: $selectedDay,
+                               selectedHour: $selectedHour)
+                }
             case .configError:
                 StateMessage(text: "Config error: the configured log folder override is invalid or unreadable.")
             case .error:
@@ -22,13 +39,54 @@ struct HeatmapPopover: View {
                 StateMessage(text: "Log format may have changed — check for a Tokograph update.")
             case .empty:
                 StateMessage(text: "No usage data found. Tokograph reads Claude Code's local logs.")
-            case .noRecentData:
-                HeatmapGrid(snapshot: store.snapshot)
             }
             footer
         }
         .padding(12)
         .frame(width: 520)
+    }
+
+    private var viewModePicker: some View {
+        Picker("View", selection: viewModeSelection) {
+            ForEach(UsageViewMode.allCases, id: \.self) { mode in
+                Text(mode.rawValue).tag(mode)
+            }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .frame(width: 104)
+        .accessibilityLabel("Usage view")
+    }
+
+    private var viewModeSelection: Binding<UsageViewMode> {
+        Binding(
+            get: { viewMode },
+            set: { mode in
+                if mode == .oneDay, viewMode != .oneDay {
+                    let calendar = Calendar.current
+                    let today = calendar.startOfDay(for: store.snapshot.now)
+                    selectedDay = today
+                    selectedHour = DayHour(
+                        day: today,
+                        hour: calendar.component(.hour, from: store.snapshot.now)
+                    )
+                    if !store.isCurrentWindow { store.showToday() }
+                }
+                viewMode = mode
+            }
+        )
+    }
+
+    private func showHour(_ key: DayHour) {
+        selectedDay = key.day
+        selectedHour = key
+        viewMode = .oneDay
+    }
+
+    private func showDay(_ day: Date) {
+        selectedDay = day
+        selectedHour = nil
+        viewMode = .oneDay
     }
 
     private var showsFallbackPeriodNavigation: Bool {
@@ -119,6 +177,8 @@ struct HeatmapGrid: View {
 
     @EnvironmentObject var store: UsageStore
     let snapshot: DisplaySnapshot
+    var onSelectHour: (DayHour) -> Void = { _ in }
+    var onSelectDay: (Date) -> Void = { _ in }
     @State private var hovered: DayHour?
     @State private var hoveredDay: Date?
     @State private var hoveredPeriodButton: PeriodDirection?
@@ -239,6 +299,9 @@ struct HeatmapGrid: View {
                         .monospacedDigit()
                 }
                 .frame(width: cellW)
+                .contentShape(Rectangle())
+                .onTapGesture { onSelectDay(day) }
+                .accessibilityAddTraits(.isButton)
             }
         }
     }
@@ -316,8 +379,10 @@ struct HeatmapGrid: View {
                 hoveredDay = nil
             }
         }
+        .onTapGesture { onSelectDay(day) }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(dailyTooltip(day: day, value: value))
+        .accessibilityAddTraits(.isButton)
     }
 
     private var maximumDailyTotal: WideUInt {
@@ -345,7 +410,9 @@ struct HeatmapGrid: View {
                     hovered = nil
                 }
             }
+            .onTapGesture { onSelectHour(key) }
             .accessibilityLabel(tooltip(day: day, hour: hour, value: value))
+            .accessibilityAddTraits(.isButton)
     }
 
     /// Fixed-height detail area: instant hover feedback without resizing the popover.
