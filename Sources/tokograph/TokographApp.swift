@@ -84,11 +84,14 @@ final class UsageStore: ObservableObject {
             await MainActor.run { [weak self] in
                 guard let self else { return }
                 guard !Task.isCancelled else { return }
-                // Same-root failure: keep the last successful data on screen and surface a
-                // footer note instead of blanking a working grid over a transient error.
-                if snap.state == .error, snap.rootPath == self.snapshot.rootPath,
-                   snap.windowDays == self.snapshot.windowDays,
-                   self.snapshot.state == .ok {
+                if requestedWindowEnd != self.selectedWindowEnd {
+                    // Another window was chosen meanwhile and its refresh is queued below: showing
+                    // this one first would replace good data with a window nobody wants any more.
+                } else if snap.state == .error, snap.rootPath == self.snapshot.rootPath,
+                          snap.windowDays == self.snapshot.windowDays,
+                          self.snapshot.state == .ok {
+                    // Same-root failure: keep the last successful data on screen and surface a
+                    // footer note instead of blanking a working grid over a transient error.
                     self.lastRefreshFailed = true
                 } else {
                     self.snapshot = snap
