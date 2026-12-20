@@ -11,6 +11,7 @@ final class UsageStore: ObservableObject {
     private var running = false
     private var dirty = false
     private var loadingToday = Date.distantPast // the date changes at midnight, the load does not
+    private let source = ClaudeCodeSource() // 変わっていないファイルの結果を、次の読み込みで使い回す
 
     init(snapshot: DisplaySnapshot = .initial, selectedWindowEnd: Date? = nil) {
         self.snapshot = snapshot
@@ -76,9 +77,9 @@ final class UsageStore: ObservableObject {
         if !previousRoot.isEmpty && previousRoot != resolvedRootPath {
             snapshot = DisplaySnapshot.initial
         }
-        Task.detached(priority: .userInitiated) { [weak self] in
+        Task.detached(priority: .userInitiated) { [weak self, source] in
             let snap = RefreshEngine.runRefresh(defaultsValue: defaultsValue, env: env, home: home,
-                                                source: ClaudeCodeSource(), now: now,
+                                                source: source, now: now,
                                                 windowEnd: requestedWindowEnd, calendar: calendar)
             guard !Task.isCancelled else { return } // cancelled refresh publishes nothing
             await MainActor.run { [weak self] in

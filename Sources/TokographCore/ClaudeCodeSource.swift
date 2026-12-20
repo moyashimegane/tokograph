@@ -37,12 +37,52 @@ private final class RecordCountGate: @unchecked Sendable {
     }
 }
 
+/// ファイルが前に読んだ時から変わっていないかを判定するための情報。
+/// 更新日時は書き換えられるため、利用者が変えられない`ctime`とinodeも比べる。
+private struct FileStamp: Equatable {
+    let device: dev_t, inode: ino_t, size: off_t
+    let modified: timespec, changed: timespec
+
+    init?(path: String) {
+        var st = stat()
+        guard lstat(path, &st) == 0 else { return nil }
+        device = st.st_dev; inode = st.st_ino; size = st.st_size
+        modified = st.st_mtimespec; changed = st.st_ctimespec
+    }
+
+    static func == (a: FileStamp, b: FileStamp) -> Bool {
+        a.device == b.device && a.inode == b.inode && a.size == b.size
+            && a.modified.tv_sec == b.modified.tv_sec && a.modified.tv_nsec == b.modified.tv_nsec
+            && a.changed.tv_sec == b.changed.tv_sec && a.changed.tv_nsec == b.changed.tv_nsec
+    }
+}
+
+private struct FileResult {
+    var stamp: FileStamp?
+    var records: [UsageRecord] = []
+    var diagnostics = ParseDiagnostics()
+    var recognizedUsageLines = 0
+    var readable = true
+    var submitted = false // false = never dispatched (cancelled/cap-stopped before reaching it)
+}
+
+/// 前回の読み込みで得た、パスごとの結果。メモリにだけ持ち、ファイルには保存しない。
+private final class FileResultCache: @unchecked Sendable {
+    private let lock = NSLock()
+    private var results: [String: FileResult] = [:]
+    func load() -> [String: FileResult] { lock.lock(); defer { lock.unlock() }; return results }
+    func store(_ new: [String: FileResult]) { lock.lock(); defer { lock.unlock() }; results = new }
+}
+
+/// 同じ値（とその複製）で続けて`collect`を呼ぶと、変わっていないファイルは読み直さない。
 public struct ClaudeCodeSource: UsageSource {
     /// Overridable in tests only (internal, `@testable import`); production always uses the
     /// default. Mirrors the Deduplicator's 2,000,000-key cap but applies to raw per-file record
     /// counts *before* dedup (see `RecordCountGate`), since that cap alone doesn't bound memory
     /// accumulated ahead of the sequential merge.
     static var recordCountCap = 2_000_000
+
+    private let cache = FileResultCache()
 
     public init() {}
 
@@ -64,7 +104,7 @@ public struct ClaudeCodeSource: UsageSource {
         // FileManager's enumerator returns symlink-resolved paths (e.g. macOS /var -> /private/var)
         // while `projectsDir` here stays unresolved, so a cross-URL component-count comparison
         // silently misaligns by the number of resolved segments.
-        struct FileEntry { let url: URL; let project: String }
+        struct FileEntry { let url: URL; let path: String; let project: String }
         var entries: [FileEntry] = []
         let keys: [URLResourceKey] = [.isRegularFileKey, .isSymbolicLinkKey]
         if let en = fm.enumerator(at: projectsDir, includingPropertiesForKeys: keys, options: [],
@@ -79,12 +119,12 @@ public struct ClaudeCodeSource: UsageSource {
                 let comps = url.pathComponents
                 let idx = comps.count - en.level
                 let project = (idx >= 0 && idx < comps.count) ? comps[idx] : "unknown"
-                entries.append(FileEntry(url: url, project: project))
+                entries.append(FileEntry(url: url, path: url.path, project: project))
             }
         } else {
             result.enumerationFailed = true
         }
-        entries.sort { $0.url.path < $1.url.path }
+        entries.sort { $0.path < $1.path }
         result.enumeratedFileCount = entries.count
         guard !entries.isEmpty else { return result } // avoid baseAddress! on an empty buffer below
 
@@ -95,17 +135,11 @@ public struct ClaudeCodeSource: UsageSource {
         // sorted-path order the old serial loop used — this reproduces byte-identical output to the
         // serial implementation (same insert() call sequence => same dedup/cap/tie-break outcome),
         // just computed faster. Bail out before spending threads on it if already cancelled.
-        struct FileResult {
-            var records: [UsageRecord] = []
-            var diagnostics = ParseDiagnostics()
-            var recognizedUsageLines = 0
-            var readable = true
-            var submitted = false // false = never dispatched (cancelled/cap-stopped before reaching it)
-        }
         var dedup = Deduplicator()
         guard !Task.isCancelled else { return result }
         var fileResults = [FileResult](repeating: FileResult(), count: entries.count)
         let recordGate = RecordCountGate(cap: Self.recordCountCap)
+        let known = cache.load()
         // Bounded worker queue rather than DispatchQueue.concurrentPerform: concurrentPerform borrows
         // the *calling* thread as one of its workers (documented work-stealing behavior), and this
         // large-line JSON workload measurably retains far more resident memory when any of it runs on
@@ -125,7 +159,15 @@ public struct ClaudeCodeSource: UsageSource {
                 workQueue.async(group: group) {
                     defer { gate.signal() }
                     let entry = entries[i]
+                    // 読む前に取る。読んでいる間に書き足された分は、次の読み込みで変化として見つかる。
+                    let stamp = FileStamp(path: entry.path)
+                    if let stamp, let hit = known[entry.path], hit.stamp == stamp {
+                        recordGate.add(hit.records.count)
+                        base[i] = hit
+                        return
+                    }
                     var fr = FileResult()
+                    fr.stamp = stamp
                     var unknownField = false
                     do {
                         let oversized = try ChunkedLineReader.forEachLine(url: entry.url) { line in
@@ -167,6 +209,14 @@ public struct ClaudeCodeSource: UsageSource {
             if result.capExceeded { break }
         }
         if recordGate.isExceeded { result.capExceeded = true }
+        if !Task.isCancelled && !result.capExceeded {
+            // 丸ごと置き換えて、消えたファイルの結果を残さない。読めなかったファイルは次も読む。
+            var next: [String: FileResult] = [:]
+            for (entry, fr) in zip(entries, fileResults) where fr.submitted && fr.readable && fr.stamp != nil {
+                next[entry.path] = fr
+            }
+            cache.store(next)
+        }
         result.diagnostics.dedupCollisions = dedup.collisions
         result.records = dedup.records
         return result

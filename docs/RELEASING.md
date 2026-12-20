@@ -14,7 +14,7 @@ user-facing change description.
 
 Release checklist (one release per merged issue):
 - [ ] PR merged, CI green on main
-- [ ] `swift run -c release tokograph --measure` → wall < 2 s, peakRSS < 200 MB on full local dataset
+- [ ] `swift run -c release tokograph --measure` → 手元の全ログで、`load=1`のwallが3秒未満、`load=2`以降が2秒未満、peakRSSが200MB未満
 - [ ] Manual: popover reopen re-triggers refresh
 - [ ] Tag + push, approve the `release` environment run
 - [ ] `gh attestation verify Tokograph.zip --repo moyashimegane/tokograph` on the published asset

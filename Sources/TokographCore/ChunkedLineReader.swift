@@ -13,8 +13,9 @@ public enum ChunkedLineReader {
         var carry = Data()
         var dropping = false
         var droppedCount = 0
-        while true {
-            guard let chunk = try handle.read(upToCount: chunkBytes), !chunk.isEmpty else { break }
+        /// 次の断片を1つ処理する。ファイルの終わりならfalseを返す。
+        func readChunk() throws -> Bool {
+            guard let chunk = try handle.read(upToCount: chunkBytes), !chunk.isEmpty else { return false }
             var start = chunk.startIndex
             while let nl = firstNewline(in: chunk, from: start) {
                 if dropping {
@@ -45,7 +46,11 @@ public enum ChunkedLineReader {
                     carry.removeAll(keepingCapacity: true)
                 }
             }
+            return true
         }
+        // FileHandleが返す断片はautoreleaseされる。断片ごとに解放しないと、ファイルを読み終わるまで
+        // 読んだ量だけメモリに残る。
+        while try autoreleasepool(invoking: readChunk) {}
         if !dropping && !carry.isEmpty { try autoreleasepool { try body(carry) } }
         return droppedCount
     }
