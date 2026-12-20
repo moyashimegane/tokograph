@@ -10,6 +10,7 @@ final class UsageStore: ObservableObject {
     @Published private(set) var selectedWindowEnd: Date?
     private var running = false
     private var dirty = false
+    private var loadingToday = Date.distantPast // the date changes at midnight, the load does not
 
     init(snapshot: DisplaySnapshot = .initial, selectedWindowEnd: Date? = nil) {
         self.snapshot = snapshot
@@ -17,6 +18,15 @@ final class UsageStore: ObservableObject {
     }
 
     var isCurrentWindow: Bool { selectedWindowEnd == nil }
+
+    /// False for a day that is still on screen but leaves the window once the current load ends.
+    func keepsShowing(_ day: Date) -> Bool {
+        guard isLoading else { return true }
+        let calendar = Calendar.current
+        let end = selectedWindowEnd ?? loadingToday
+        guard let start = calendar.date(byAdding: .day, value: -13, to: end) else { return true }
+        return day >= start && day <= end
+    }
 
     func showPreviousWeek() {
         guard !isLoading else { return }
@@ -37,7 +47,8 @@ final class UsageStore: ObservableObject {
     }
 
     func showToday() {
-        guard !isLoading, selectedWindowEnd != nil else { return }
+        // Unlike paging, this is safe while loading: refresh() runs once more for the new window.
+        guard selectedWindowEnd != nil else { return }
         selectedWindowEnd = nil
         refresh()
     }
@@ -51,6 +62,7 @@ final class UsageStore: ObservableObject {
         let now = Date()
         let calendar = Calendar.current
         let requestedWindowEnd = selectedWindowEnd
+        loadingToday = calendar.startOfDay(for: now)
         // Cross-root rule: resolve synchronously and clear held data *before* detaching if the
         // resolved root differs from what's currently shown — the old root's data must never
         // remain visible while a different root's refresh is in flight.
@@ -72,11 +84,14 @@ final class UsageStore: ObservableObject {
             await MainActor.run { [weak self] in
                 guard let self else { return }
                 guard !Task.isCancelled else { return }
-                // Same-root failure: keep the last successful data on screen and surface a
-                // footer note instead of blanking a working grid over a transient error.
-                if snap.state == .error, snap.rootPath == self.snapshot.rootPath,
-                   snap.windowDays == self.snapshot.windowDays,
-                   self.snapshot.state == .ok {
+                if requestedWindowEnd != self.selectedWindowEnd {
+                    // Another window was chosen meanwhile and its refresh is queued below: showing
+                    // this one first would replace good data with a window nobody wants any more.
+                } else if snap.state == .error, snap.rootPath == self.snapshot.rootPath,
+                          snap.windowDays == self.snapshot.windowDays,
+                          self.snapshot.state == .ok {
+                    // Same-root failure: keep the last successful data on screen and surface a
+                    // footer note instead of blanking a working grid over a transient error.
                     self.lastRefreshFailed = true
                 } else {
                     self.snapshot = snap
