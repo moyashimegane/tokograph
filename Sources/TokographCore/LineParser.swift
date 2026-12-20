@@ -57,8 +57,8 @@ public enum LineParser {
     }
 
     // ログの量の9割は`"usage"`を含まない行で、JSONとして解析しても結果は`.nonUsage`になる。
-    // 途中で切れた行は`}`で終わらないため、ここを通らずに解析され、`.malformed`として数えられる。
     // `{`で始まり`}`で終わる壊れた行は、`"usage"`を含まなければ`.malformed`として数えない。
+    // 途中で切れた行も、内側の`}`の直後で切れた時はこれにあたる。ほかの所で切れた行は解析して数える。
     private static func isBraced(_ line: Data) -> Bool {
         line.first == UInt8(ascii: "{") && line.last == UInt8(ascii: "}")
     }
