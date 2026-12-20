@@ -104,6 +104,71 @@ final class ClaudeCodeSourceTests: XCTestCase {
         let r = try ClaudeCodeSource().collect(root: bare)
         XCTAssertEqual(r.enumeratedFileCount, 0); XCTAssertFalse(r.enumerationFailed)
     }
+    // 同じClaudeCodeSourceで続けて読んだ時に、毎回読み直した場合と同じ結果になること
+    private func assertMatchesFreshRead(_ source: ClaudeCodeSource, line: UInt = #line) throws {
+        let reused = try source.collect(root: root), fresh = try ClaudeCodeSource().collect(root: root)
+        let byId = { (r: SourceResult) in r.records.sorted { $0.messageId < $1.messageId } }
+        XCTAssertEqual(byId(reused), byId(fresh), line: line)
+        XCTAssertEqual(reused.diagnostics, fresh.diagnostics, line: line)
+        XCTAssertEqual(reused.recognizedUsageLines, fresh.recognizedUsageLines, line: line)
+        XCTAssertEqual(reused.enumeratedFileCount, fresh.enumeratedFileCount, line: line)
+        XCTAssertEqual(reused.parsedFileCount, fresh.parsedFileCount, line: line)
+    }
+    private func append(_ text: String, to name: String) throws {
+        let h = try FileHandle(forWritingTo: projects.appendingPathComponent("proj-a/\(name)"))
+        try h.seekToEnd(); try h.write(contentsOf: Data(text.utf8)); try h.close()
+    }
+    func testRepeatedCollectSeesAppendedAddedAndDeletedFiles() throws {
+        try write("a.jsonl", [usageLine(mid: "m1", tokens: 1), "{broken"])
+        try write("b.jsonl", [usageLine(mid: "m2", tokens: 2)])
+        let source = ClaudeCodeSource()
+        try assertMatchesFreshRead(source)
+        try assertMatchesFreshRead(source) // 変化なし
+        XCTAssertEqual(try source.collect(root: root).diagnostics.malformedLines, 1)
+
+        try append("\n" + usageLine(mid: "m3", tokens: 3), to: "b.jsonl")
+        try assertMatchesFreshRead(source)
+        XCTAssertEqual(try source.collect(root: root).records.count, 3)
+
+        try write("c.jsonl", [usageLine(mid: "m4", tokens: 4)], project: "proj-b")
+        try assertMatchesFreshRead(source)
+        try fm.removeItem(at: projects.appendingPathComponent("proj-a/a.jsonl"))
+        try assertMatchesFreshRead(source)
+        XCTAssertEqual(Set(try source.collect(root: root).records.map(\.messageId)), ["m2", "m3", "m4"])
+    }
+    func testRepeatedCollectSeesSameSizeRewriteWithRestoredModificationDate() throws {
+        try write("a.jsonl", [usageLine(mid: "m1", tokens: 1)])
+        let url = projects.appendingPathComponent("proj-a/a.jsonl")
+        let source = ClaudeCodeSource()
+        XCTAssertEqual(try source.collect(root: root).records.first?.tokens.input, 1)
+
+        let modified = try XCTUnwrap(fm.attributesOfItem(atPath: url.path)[.modificationDate] as? Date)
+        let h = try FileHandle(forWritingTo: url) // 同じinodeのまま書き換える
+        try h.write(contentsOf: Data(usageLine(mid: "m1", tokens: 9).utf8)); try h.close()
+        try fm.setAttributes([.modificationDate: modified], ofItemAtPath: url.path)
+        XCTAssertEqual(try source.collect(root: root).records.first?.tokens.input, 9)
+    }
+    func testFileThatBecomesUnreadableThenReadableIsNotServedFromMemory() throws {
+        try write("a.jsonl", [usageLine(mid: "m1", tokens: 1)])
+        let path = projects.appendingPathComponent("proj-a/a.jsonl").path
+        addTeardownBlock { try? self.fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: path) }
+        let source = ClaudeCodeSource()
+        XCTAssertEqual(try source.collect(root: root).records.count, 1)
+        try fm.setAttributes([.posixPermissions: 0o000], ofItemAtPath: path)
+        let locked = try source.collect(root: root)
+        XCTAssertEqual(locked.records.count, 0); XCTAssertEqual(locked.diagnostics.unreadableFiles, 1)
+        try fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: path)
+        XCTAssertEqual(try source.collect(root: root).records.count, 1)
+    }
+    func testRepeatedCollectStillEnforcesRecordCap() throws {
+        try write("a.jsonl", (0..<4).map { usageLine(mid: "a\($0)", tokens: 1) })
+        let source = ClaudeCodeSource()
+        XCTAssertFalse(try source.collect(root: root).capExceeded)
+        ClaudeCodeSource.recordCountCap = 5
+        addTeardownBlock { ClaudeCodeSource.recordCountCap = 2_000_000 }
+        try write("b.jsonl", (0..<4).map { usageLine(mid: "b\($0)", tokens: 1) })
+        XCTAssertTrue(try source.collect(root: root).capExceeded)
+    }
     func testDeterministicScanOrderForTieBreak() throws {
         // Same mid, same totals, different output split; earlier path (a.jsonl) must win.
         let first = #"{"type":"assistant","timestamp":"2026-07-18T03:00:00Z","requestId":"r1","message":{"id":"m1","model":"m","usage":{"input_tokens":6,"output_tokens":4}}}"#

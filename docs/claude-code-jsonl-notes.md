@@ -42,5 +42,17 @@ diagnostics, never merged silently.
 - `~/.claude/stats-cache.json`: daily granularity only — cannot feed an
   hourly heatmap.
 - mtime-based file pre-filtering: mtime is untrustworthy under copy,
-  restore, and clock changes, and full re-reads measured fast enough that
-  the optimization buys nothing.
+  restore, and clock changes.
+
+## 読み込みを速くするために使っている性質
+
+2026-12-20に、約980件・約1.7GBのログで確かめた。
+
+- `"usage"`という文字列を含む行は、量の約8%しかない。`{`で始まり`}`で終わる行が`"usage"`を
+  含まなければ、JSONとして解析せずにトークン数の無い行として扱う。このため、その形の壊れた行は
+  `malformedLines`に数えない。途中で切れた行は`}`で終わらないので、今までどおり数える。
+- 2回目以降の読み込みでは、変わっていないファイルの前回の結果をメモリから使う。変わったかどうかは、
+  デバイス番号、inode、大きさ、更新日時（mtime）、状態の変更日時（ctime）の全部で判定する。
+  mtimeだけでは、書き換えの後に元の日時へ戻されると見落とす。
+- 日付は`2026-07-18T03:00:00.000Z`の形なら直接計算する。`ISO8601DateFormatter`は、スレッドごとに
+  分けてもICUの中でプロセス全体のロックを待ち、解析の時間の約4割を占めていた。
