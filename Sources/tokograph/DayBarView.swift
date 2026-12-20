@@ -68,7 +68,7 @@ struct DayBarView: View {
                                 plotHeight: plotHeight,
                                 hourAxisHeight: hourAxisHeight,
                                 dateAxisHeight: dateAxisHeight,
-                                onSelect: selectHour,
+                                onSelect: pickHour,
                                 onHover: hoverHour
                             )
                         }
@@ -143,6 +143,7 @@ struct DayBarView: View {
                 let isToday = calendar.isDate(day, inSameDayAs: snapshot.now)
                 let weekday = calendar.component(.weekday, from: day)
                 Button {
+                    guard store.keepsShowing(day) else { return }
                     selectHour(DayHour(day: day, hour: selectedHour?.hour ?? 0))
                     scrollToSelection(animated: true)
                 } label: {
@@ -247,6 +248,11 @@ struct DayBarView: View {
     private func selectHour(_ key: DayHour) {
         selectedDay = key.day
         selectedHour = key
+    }
+
+    private func pickHour(_ key: DayHour) {
+        guard store.keepsShowing(key.day) else { return }
+        selectHour(key)
     }
 
     /// Bars that slide under a resting pointer report a hover too. Only a pointer that has moved
@@ -590,7 +596,12 @@ private struct SmoothHorizontalScrollView<Content: View>: NSViewRepresentable {
             let midpoint = scrollView.contentView.bounds.midX
             let pageCount = max(1, Int(parent.contentSize.width / parent.pageWidth))
             let page = min(pageCount - 1, max(0, Int(midpoint / parent.pageWidth)))
-            guard page != lastCenteredPage else { return }
+            // A bar of a day beside the centered one can be selected too; let go of it once that
+            // day has left the view. The viewport is a few points wider than a page.
+            let selectedX = CGFloat(parent.scrollTarget.page) * parent.pageWidth
+            let visible = scrollView.contentView.bounds.insetBy(dx: 8, dy: 0)
+            let showsSelectedDay = visible.maxX > selectedX && visible.minX < selectedX + parent.pageWidth
+            guard page != lastCenteredPage || !showsSelectedDay else { return }
             lastCenteredPage = page
             parent.onCenteredPage(page)
         }

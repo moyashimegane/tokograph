@@ -18,6 +18,15 @@ final class UsageStore: ObservableObject {
 
     var isCurrentWindow: Bool { selectedWindowEnd == nil }
 
+    /// False for a day that is still on screen but leaves the window once the current load ends.
+    func keepsShowing(_ day: Date) -> Bool {
+        guard isLoading else { return true }
+        let calendar = Calendar.current
+        let end = selectedWindowEnd ?? calendar.startOfDay(for: Date())
+        guard let start = calendar.date(byAdding: .day, value: -13, to: end) else { return true }
+        return day >= start && day <= end
+    }
+
     func showPreviousWeek() {
         guard !isLoading else { return }
         let calendar = Calendar.current

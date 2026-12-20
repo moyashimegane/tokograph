@@ -64,8 +64,7 @@ struct HeatmapPopover: View {
             set: { mode in
                 if mode == .oneDay, viewMode != .oneDay {
                     let calendar = Calendar.current
-                    // showToday() loads up to the current date, which may be later than the snapshot's.
-                    let now = store.isCurrentWindow ? store.snapshot.now : Date()
+                    let now = Date() // the snapshot may still be the one from the last time it was open
                     let today = calendar.startOfDay(for: now)
                     selectedDay = today
                     selectedHour = DayHour(day: today, hour: calendar.component(.hour, from: now))
@@ -77,12 +76,14 @@ struct HeatmapPopover: View {
     }
 
     private func showHour(_ key: DayHour) {
+        guard store.keepsShowing(key.day) else { return }
         selectedDay = key.day
         selectedHour = key
         viewMode = .oneDay
     }
 
     private func showDay(_ day: Date) {
+        guard store.keepsShowing(day) else { return }
         selectedDay = day
         selectedHour = nil
         viewMode = .oneDay
