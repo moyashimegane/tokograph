@@ -10,6 +10,7 @@ final class UsageStore: ObservableObject {
     @Published private(set) var selectedWindowEnd: Date?
     private var running = false
     private var dirty = false
+    private var loadingToday = Date.distantPast // the date changes at midnight, the load does not
 
     init(snapshot: DisplaySnapshot = .initial, selectedWindowEnd: Date? = nil) {
         self.snapshot = snapshot
@@ -22,7 +23,7 @@ final class UsageStore: ObservableObject {
     func keepsShowing(_ day: Date) -> Bool {
         guard isLoading else { return true }
         let calendar = Calendar.current
-        let end = selectedWindowEnd ?? calendar.startOfDay(for: Date())
+        let end = selectedWindowEnd ?? loadingToday
         guard let start = calendar.date(byAdding: .day, value: -13, to: end) else { return true }
         return day >= start && day <= end
     }
@@ -61,6 +62,7 @@ final class UsageStore: ObservableObject {
         let now = Date()
         let calendar = Calendar.current
         let requestedWindowEnd = selectedWindowEnd
+        loadingToday = calendar.startOfDay(for: now)
         // Cross-root rule: resolve synchronously and clear held data *before* detaching if the
         // resolved root differs from what's currently shown — the old root's data must never
         // remain visible while a different root's refresh is in flight.

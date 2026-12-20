@@ -68,7 +68,7 @@ struct DayBarView: View {
                                 plotHeight: plotHeight,
                                 hourAxisHeight: hourAxisHeight,
                                 dateAxisHeight: dateAxisHeight,
-                                onSelect: pickHour,
+                                onSelect: { pickHour($0) },
                                 onHover: hoverHour
                             )
                         }
@@ -143,9 +143,9 @@ struct DayBarView: View {
                 let isToday = calendar.isDate(day, inSameDayAs: snapshot.now)
                 let weekday = calendar.component(.weekday, from: day)
                 Button {
-                    guard store.keepsShowing(day) else { return }
-                    selectHour(DayHour(day: day, hour: selectedHour?.hour ?? 0))
-                    scrollToSelection(animated: true)
+                    if pickHour(DayHour(day: day, hour: selectedHour?.hour ?? 0)) {
+                        scrollToSelection(animated: true)
+                    }
                 } label: {
                     VStack(spacing: 0) {
                         Text(showsMonth(day) ? day.formatted(.dateTime.month(.abbreviated)) : " ")
@@ -250,16 +250,19 @@ struct DayBarView: View {
         selectedHour = key
     }
 
-    private func pickHour(_ key: DayHour) {
-        guard store.keepsShowing(key.day) else { return }
+    /// Selects an hour the user points at or moves to, unless its day is about to leave the window.
+    @discardableResult
+    private func pickHour(_ key: DayHour) -> Bool {
+        guard store.keepsShowing(key.day) else { return false }
         selectHour(key)
+        return true
     }
 
     /// Bars that slide under a resting pointer report a hover too. Only a pointer that has moved
     /// since may change the selection, or it would undo the click or key press that moved the chart.
     private func hoverHour(_ key: DayHour) {
         guard NSEvent.mouseLocation != restingPointer, !isWaitingForSelectedDay else { return }
-        selectHour(key)
+        pickHour(key)
     }
 
     private func scrollToSelection(animated: Bool) {
@@ -286,9 +289,7 @@ struct DayBarView: View {
         guard !isWaitingForSelectedDay, snapshot.windowDays.indices.contains(page) else { return }
         let day = snapshot.windowDays[page]
         guard currentDay.map({ !calendar.isDate($0, inSameDayAs: day) }) ?? true else { return }
-        let hour = selectedHour?.hour ?? 0
-        selectedDay = day
-        selectedHour = DayHour(day: day, hour: hour)
+        pickHour(DayHour(day: day, hour: selectedHour?.hour ?? 0))
     }
 
     private func navigateDay(by delta: Int) {
@@ -306,8 +307,8 @@ struct DayBarView: View {
         switch DayHourNavigation.destination(from: base, byHours: delta, in: snapshot.windowDays,
                                              today: snapshot.now, calendar: calendar) {
         case .loaded(let key):
-            selectHour(key)
-            scrollToSelection(animated: true) // also within a day: its bar may be scrolled out of view
+            // Scrolls within a day too: the bar may be out of view.
+            if pickHour(key) { scrollToSelection(animated: true) }
         case .needsLoading(let key):
             // The store ignores paging while it loads; selecting the day anyway would leave the
             // selection on a day that never arrives.

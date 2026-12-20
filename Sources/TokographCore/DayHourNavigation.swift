@@ -30,8 +30,9 @@ public enum DayHourNavigation {
     /// `today` have no usage to show.
     public static func destination(from key: DayHour, byHours delta: Int, in days: [Date],
                                    today: Date, calendar: Calendar) -> Destination? {
+        let lastDay = calendar.startOfDay(for: today)
         if let loaded = moving(key, byHours: delta, in: days, calendar: calendar) {
-            return .loaded(loaded)
+            return calendar.startOfDay(for: loaded.day) <= lastDay ? .loaded(loaded) : nil
         }
         guard (0..<24).contains(key.hour) else { return nil }
         let hours = key.hour + delta
@@ -40,7 +41,7 @@ public enum DayHourNavigation {
             return nil
         }
         let day = calendar.startOfDay(for: shifted)
-        guard day <= calendar.startOfDay(for: today) else { return nil }
+        guard day <= lastDay else { return nil }
         let destination = DayHour(day: day, hour: hour)
         return index(of: destination, in: days, calendar: calendar) == nil
             ? .needsLoading(destination) : .loaded(destination)

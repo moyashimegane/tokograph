@@ -58,6 +58,13 @@ final class DayHourNavigationTests: XCTestCase {
         XCTAssertNil(destination(from: DayHour(day: days[2], hour: 23), byHours: 1, today: afternoon))
     }
 
+    func testDestinationNeverPassesTodayInsideWindow() {
+        XCTAssertNil(destination(from: DayHour(day: days[1], hour: 23), byHours: 1, today: days[1]))
+        XCTAssertNil(destination(from: DayHour(day: days[1], hour: 5), byHours: 24, today: days[1]))
+        XCTAssertEqual(destination(from: DayHour(day: days[1], hour: 22), byHours: 1, today: days[1]),
+                       .loaded(DayHour(day: days[1], hour: 23)))
+    }
+
     func testDestinationBeforeWindowNeedsLoading() {
         XCTAssertEqual(destination(from: DayHour(day: days[0], hour: 5), byHours: -24, today: days[2]),
                        .needsLoading(DayHour(day: day(-1), hour: 5)))
