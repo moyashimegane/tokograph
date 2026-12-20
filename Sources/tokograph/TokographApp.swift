@@ -37,7 +37,8 @@ final class UsageStore: ObservableObject {
     }
 
     func showToday() {
-        guard !isLoading, selectedWindowEnd != nil else { return }
+        // Unlike paging, this is safe while loading: refresh() runs once more for the new window.
+        guard selectedWindowEnd != nil else { return }
         selectedWindowEnd = nil
         refresh()
     }

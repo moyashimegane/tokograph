@@ -1,6 +1,12 @@
 import Foundation
 
 public enum DayHourNavigation {
+    public enum Destination: Equatable {
+        case loaded(DayHour)
+        /// Outside the loaded days: the caller has to load another window to show it.
+        case needsLoading(DayHour)
+    }
+
     public static func index(of key: DayHour, in days: [Date], calendar: Calendar) -> Int? {
         guard (0..<24).contains(key.hour),
               let dayIndex = days.firstIndex(where: { calendar.isDate($0, inSameDayAs: key.day) }) else {
@@ -18,5 +24,25 @@ public enum DayHourNavigation {
                               calendar: Calendar) -> DayHour? {
         guard let index = index(of: key, in: days, calendar: calendar) else { return nil }
         return self.key(at: index + delta, in: days)
+    }
+
+    /// Where a move by `delta` hours lands, or nil when there is nowhere to go: days after
+    /// `today` have no usage to show.
+    public static func destination(from key: DayHour, byHours delta: Int, in days: [Date],
+                                   today: Date, calendar: Calendar) -> Destination? {
+        if let loaded = moving(key, byHours: delta, in: days, calendar: calendar) {
+            return .loaded(loaded)
+        }
+        guard (0..<24).contains(key.hour) else { return nil }
+        let hours = key.hour + delta
+        let hour = ((hours % 24) + 24) % 24
+        guard let shifted = calendar.date(byAdding: .day, value: (hours - hour) / 24, to: key.day) else {
+            return nil
+        }
+        let day = calendar.startOfDay(for: shifted)
+        guard day <= calendar.startOfDay(for: today) else { return nil }
+        let destination = DayHour(day: day, hour: hour)
+        return index(of: destination, in: days, calendar: calendar) == nil
+            ? .needsLoading(destination) : .loaded(destination)
     }
 }
