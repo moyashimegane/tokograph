@@ -22,13 +22,10 @@ struct DayBarView: View {
 
     private var chartHeight: CGFloat { plotHeight + hourAxisHeight + dateAxisHeight }
 
-    private var currentDay: Date? {
-        if let selectedDay,
-           snapshot.windowDays.contains(where: { calendar.isDate($0, inSameDayAs: selectedDay) }) {
-            return selectedDay
-        }
-        return snapshot.windowDays.last
-    }
+    private var currentDay: Date? { selectedDay ?? snapshot.windowDays.last }
+
+    /// True until the window that contains the selected day has loaded.
+    private var isWaitingForSelectedDay: Bool { selectedDay.map { !isLoaded($0) } ?? false }
 
     private var currentPage: Int {
         guard let currentDay else { return 0 }
@@ -88,8 +85,16 @@ struct DayBarView: View {
         .onAppear {
             restingPointer = NSEvent.mouseLocation
             selectInitialHour()
+            replaceMissingSelection()
         }
-        .onChange(of: snapshot.windowDays, perform: windowChanged)
+        .onChange(of: snapshot.windowDays) { _ in
+            replaceMissingSelection()
+            // The same scroll offset shows another day once the window changes.
+            scrollToSelection(animated: false)
+        }
+        .onChange(of: store.isLoading) { isLoading in
+            if !isLoading { replaceMissingSelection() }
+        }
     }
 
     private var navigationHeader: some View {
@@ -106,7 +111,8 @@ struct DayBarView: View {
             if let day = currentDay {
                 let total = snapshot.dailyTotals[day] ?? WideUInt(0)
                 Text("\(day.formatted(.dateTime.year().month(.abbreviated).day())) · "
-                     + "\(TokenCountFormatter.abbreviated(total)) tokens")
+                     + (isWaitingForSelectedDay
+                        ? "Loading…" : "\(TokenCountFormatter.abbreviated(total)) tokens"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
@@ -187,10 +193,9 @@ struct DayBarView: View {
             Spacer()
             if !store.isCurrentWindow {
                 Button("Today") {
-                    let today = calendar.startOfDay(for: snapshot.now)
-                    selectedDay = today
-                    selectedHour = DayHour(day: today,
-                                           hour: calendar.component(.hour, from: snapshot.now))
+                    let now = Date() // the day may have changed since the snapshot was taken
+                    selectHour(DayHour(day: calendar.startOfDay(for: now),
+                                       hour: calendar.component(.hour, from: now)))
                     store.showToday()
                 }
                 .font(.caption)
@@ -201,7 +206,7 @@ struct DayBarView: View {
 
     private var hourDetail: some View {
         VStack(alignment: .leading, spacing: 1) {
-            if let key = selectedHour, !isLoaded(key.day) {
+            if isWaitingForSelectedDay {
                 Text("Loading…")
                     .font(.caption)
                     .foregroundStyle(.tertiary)
@@ -247,7 +252,7 @@ struct DayBarView: View {
     /// Bars that slide under a resting pointer report a hover too. Only a pointer that has moved
     /// since may change the selection, or it would undo the click or key press that moved the chart.
     private func hoverHour(_ key: DayHour) {
-        guard NSEvent.mouseLocation != restingPointer else { return }
+        guard NSEvent.mouseLocation != restingPointer, !isWaitingForSelectedDay else { return }
         selectHour(key)
     }
 
@@ -261,18 +266,18 @@ struct DayBarView: View {
         (days ?? snapshot.windowDays).contains { calendar.isDate($0, inSameDayAs: day) }
     }
 
-    /// The same scroll offset shows another day once the window changes, so move to the selected
-    /// day again. `days` is the new window; `snapshot` may still be the previous one here.
-    private func windowChanged(to days: [Date]) {
-        if let last = days.last, !store.isLoading,
-           !(selectedDay.map { isLoaded($0, in: days) } ?? false) {
-            selectHour(DayHour(day: last, hour: selectedHour?.hour ?? 0))
-        }
+    /// Selects the last loaded day when the selected one is missing and no load is under way
+    /// that could still bring it.
+    private func replaceMissingSelection() {
+        let days = store.snapshot.windowDays // `snapshot` may still be the previous one in onChange
+        guard !store.isLoading, let last = days.last,
+              !(selectedDay.map { isLoaded($0, in: days) } ?? false) else { return }
+        selectHour(DayHour(day: last, hour: selectedHour?.hour ?? 0))
         scrollToSelection(animated: false)
     }
 
     private func centeredPageChanged(_ page: Int) {
-        guard snapshot.windowDays.indices.contains(page) else { return }
+        guard !isWaitingForSelectedDay, snapshot.windowDays.indices.contains(page) else { return }
         let day = snapshot.windowDays[page]
         guard currentDay.map({ !calendar.isDate($0, inSameDayAs: day) }) ?? true else { return }
         let hour = selectedHour?.hour ?? 0
@@ -296,7 +301,7 @@ struct DayBarView: View {
                                              today: snapshot.now, calendar: calendar) {
         case .loaded(let key):
             selectHour(key)
-            if !calendar.isDate(key.day, inSameDayAs: base.day) { scrollToSelection(animated: true) }
+            scrollToSelection(animated: true) // also within a day: its bar may be scrolled out of view
         case .needsLoading(let key):
             // The store ignores paging while it loads; selecting the day anyway would leave the
             // selection on a day that never arrives.
@@ -565,6 +570,13 @@ private struct SmoothHorizontalScrollView<Content: View>: NSViewRepresentable {
                     self.boundsChanged() // the user may have scrolled elsewhere meanwhile
                 })
             } else {
+                if hasAppliedInitialPosition {
+                    // Ends a scroll animation still under way, which would override this position.
+                    NSAnimationContext.runAnimationGroup { context in
+                        context.duration = 0
+                        scrollView.contentView.animator().setBoundsOrigin(destination)
+                    }
+                }
                 scrollView.contentView.scroll(to: destination)
                 scrollView.reflectScrolledClipView(scrollView.contentView)
             }
@@ -590,7 +602,6 @@ private final class DraggingScrollView: NSScrollView {
     /// Runs once, before the first draw: positioning any later would show the first day for a
     /// moment and let the pointer select one of its bars.
     var onFirstLayout: (() -> Void)?
-    private var dragStartX: CGFloat = 0
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -648,10 +659,12 @@ private final class DraggingScrollView: NSScrollView {
         switch recognizer.state {
         case .began:
             window?.makeFirstResponder(self)
-            dragStartX = contentView.bounds.origin.x
         case .changed:
+            // Relative to the current position, which a finished load may have moved meanwhile.
             let translation = recognizer.translation(in: self)
-            scroll(toX: dragStartX - translation.x, documentWidth: documentView.bounds.width)
+            recognizer.setTranslation(.zero, in: self)
+            scroll(toX: contentView.bounds.origin.x - translation.x,
+                   documentWidth: documentView.bounds.width)
         case .ended:
             let velocity = recognizer.velocity(in: self).x
             let projectedX = contentView.bounds.origin.x - velocity * 0.12

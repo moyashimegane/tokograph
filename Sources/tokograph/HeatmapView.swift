@@ -64,12 +64,11 @@ struct HeatmapPopover: View {
             set: { mode in
                 if mode == .oneDay, viewMode != .oneDay {
                     let calendar = Calendar.current
-                    let today = calendar.startOfDay(for: store.snapshot.now)
+                    // showToday() loads up to the current date, which may be later than the snapshot's.
+                    let now = store.isCurrentWindow ? store.snapshot.now : Date()
+                    let today = calendar.startOfDay(for: now)
                     selectedDay = today
-                    selectedHour = DayHour(
-                        day: today,
-                        hour: calendar.component(.hour, from: store.snapshot.now)
-                    )
+                    selectedHour = DayHour(day: today, hour: calendar.component(.hour, from: now))
                     if !store.isCurrentWindow { store.showToday() }
                 }
                 viewMode = mode
